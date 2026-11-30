@@ -100,6 +100,7 @@
     <div><label for="transition">Transition (min)</label><input type="number" id="transition" min="0" max="30"></div>
     <div><label for="pitches">Terrains</label><input type="number" id="pitches" min="1" max="12"></div>
     <div class="btns">
+      <button type="button" id="btnEditLink" style="display:none">Lien éditeur</button>
       <button type="button" id="btnCopy">Copier le lien</button>
       <button type="button" id="btnShuffle">Mélanger</button>
       <button type="button" id="btnReset">Effacer les scores</button>
@@ -121,11 +122,21 @@
 (function () {
   'use strict';
 
-  /* Partage en direct entre appareils : base Firebase Realtime Database (API REST, aucun SDK).
-     Renseigner l'URL de la base, par exemple 'https://mon-projet-default-rtdb.europe-west1.firebasedatabase.app'.
-     Laisser vide = sauvegarde locale + lien partageable uniquement. */
-  const SYNC_URL = '';
-  const SYNC_NODE = 'tournoi';
+  /* Partage entre appareils via GitHub uniquement : les scores sont enregistrés dans le fichier data.json
+     d'une branche « data » du dépôt (la branche du site n'est pas touchée, donc aucune republication).
+     Tout le monde voit les scores ; seuls les porteurs du « lien éditeur » (qui contient une clé GitHub
+     limitée à ce dépôt) peuvent en saisir. Laisser SYNC_REPO vide = sauvegarde locale uniquement. */
+  const SYNC_REPO = 'tnam-ias2/tournoi-five-261203';
+  const SYNC_BRANCH = 'data';
+  const SYNC_FILE = 'data.json';
+  const SYNC_API = 'https://api.github.com';
+  const TOKEN_KEY = 'tournoi-gh-token';
+  (function grabToken() {                     // lien éditeur : #k=clé → on garde la clé sur cet appareil et on l'efface de l'adresse
+    const m = location.hash.match(/(?:^#|&)k=([^&]+)/);
+    if (!m) return;
+    try { localStorage.setItem(TOKEN_KEY, decodeURIComponent(m[1])); } catch (e) { /* ignore */ }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ }
+  })();
 
   const KEY = 'tournoi-9-v1';
   const MIN_N = 6, MAX_N = 12;
@@ -571,6 +582,7 @@
     renderSummary(plan);
     renderPlanning(plan);
     renderTables(plan);
+    applyReadOnly();
     if (focus) {
       const el = document.querySelector('input[data-id="' + focus.id + '"][data-side="' + focus.side + '"]');
       if (el && !el.disabled) el.focus();
@@ -595,6 +607,7 @@
     $('#duration').value = state.cfg.duration;
     $('#transition').value = state.cfg.transition;
     $('#pitches').value = state.cfg.pitches;
+    applyReadOnly();
   }
 
   function renderGroupOpts() {
@@ -654,6 +667,12 @@
     render();
   });
 
+  $('#btnEditLink').addEventListener('click', () => {
+    const link = location.origin + location.pathname + '#k=' + encodeURIComponent(sync.token);
+    const done = () => { $('#btnEditLink').textContent = 'Lien éditeur copié ✓'; setTimeout(() => { $('#btnEditLink').textContent = 'Lien éditeur'; }, 2000); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(done, () => prompt('Lien éditeur (à ne partager qu\u2019avec ceux qui doivent saisir les scores) :', link));
+    else prompt('Lien éditeur (à ne partager qu\u2019avec ceux qui doivent saisir les scores) :', link);
+  });
   $('#btnCopy').addEventListener('click', () => {
     writeHash();
     const done = () => { $('#btnCopy').textContent = 'Lien copié ✓'; setTimeout(() => { $('#btnCopy').textContent = 'Copier le lien'; }, 2000); };
@@ -675,9 +694,11 @@
   });
 
 
-  /* ---------- Synchronisation partagée ---------- */
-  const sync = { on: !!SYNC_URL, ready: false, tree: null, remote: {}, pending: new Set(), changes: {}, timer: null };
-  const DB = SYNC_URL.replace(/\/+$/, '') + '/' + SYNC_NODE;
+  /* ---------- Synchronisation partagée (GitHub) ---------- */
+  const sync = { on: !!SYNC_REPO, token: '', ready: false, sha: undefined, remote: {}, pending: new Set(), changes: {}, timer: null, writing: false };
+  try { sync.token = localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { /* ignore */ }
+  const readOnly = () => sync.on && !sync.token;
+  const FILE_URL = SYNC_API + '/repos/' + SYNC_REPO + '/contents/' + SYNC_FILE;
 
   function flatten(obj, prefix, out) {
     out = out || {}; prefix = prefix || '';
@@ -690,7 +711,6 @@
   }
   function setPathValue(root, path, val) {
     const parts = path.split('/').filter(Boolean);
-    if (!parts.length) return val;
     let o = root;
     for (let i = 0; i < parts.length - 1; i++) {
       if (o[parts[i]] == null || typeof o[parts[i]] !== 'object') o[parts[i]] = {};
@@ -704,11 +724,38 @@
     const el = $('#sync');
     el.className = kind;
     el.textContent = !sync.on ? 'Sauvegarde sur cet appareil uniquement'
-      : kind === 'live' ? '● Partagé en direct : les scores saisis sont visibles par tous'
-      : '○ Connexion au partage en cours…';
+      : kind !== 'live' ? '○ Connexion au partage en cours…'
+      : sync.token ? '● Partagé en direct · mode éditeur : vos scores sont visibles par tous'
+      : '● Partagé en direct · lecture seule (ouvrez le lien éditeur pour saisir des scores)';
+    $('#btnEditLink').style.display = sync.on && sync.token ? '' : 'none';
   }
+  // lecture seule : on verrouille la saisie (sauf « Copier le lien »)
+  function applyReadOnly() {
+    if (!readOnly()) return;
+    document.querySelectorAll('input, select, button').forEach((el) => { if (el.id !== 'btnCopy') el.disabled = true; });
+  }
+
+  const ghHeaders = (extra) => Object.assign({ Accept: 'application/vnd.github+json' }, sync.token ? { Authorization: 'Bearer ' + sync.token } : {}, extra || {});
+  async function ghGet() {
+    const r = await fetch(FILE_URL + '?ref=' + SYNC_BRANCH, { headers: ghHeaders(), cache: 'no-cache' });
+    if (r.status === 404) return { sha: null, flat: {} };
+    if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+    const j = await r.json();
+    const bytes = Uint8Array.from(atob(j.content.replace(/\n/g, '')), (c) => c.charCodeAt(0));
+    return { sha: j.sha, flat: JSON.parse(new TextDecoder().decode(bytes)) };
+  }
+  async function pollSync() {
+    if (!sync.on || document.hidden || sync.writing) return;
+    try {
+      const cur = await ghGet();
+      if (cur.sha !== sync.sha || !sync.ready) { sync.sha = cur.sha; sync.remote = cur.flat; applyRemote(); }
+      setSyncStatus('live');
+    } catch (e) { setSyncStatus('off'); }
+  }
+
+  // met en attente ce qui a changé localement
   function queueSync() {
-    if (!sync.on || !sync.ready) return;
+    if (!sync.on || !sync.ready || !sync.token) return;
     const local = flatten(state), ch = {};
     Object.keys(local).forEach((p) => { if (local[p] !== sync.remote[p]) ch[p] = local[p]; });
     Object.keys(sync.remote).forEach((p) => { if (!(p in local)) ch[p] = null; });
@@ -717,25 +764,56 @@
     keys.forEach((p) => sync.pending.add(p));
     Object.assign(sync.changes, ch);
     clearTimeout(sync.timer);
-    sync.timer = setTimeout(flushSync, 250);
+    sync.timer = setTimeout(flushSync, 1200);
   }
-  function flushSync() {
+  // écrit dans GitHub : on relit le fichier, on y applique nos changements, on enregistre (nouvel essai en cas de conflit)
+  async function flushSync() {
+    if (sync.writing || !Object.keys(sync.changes).length) return;
+    sync.writing = true;
     const body = sync.changes;
     sync.changes = {};
-    if (!Object.keys(body).length) return;
-    fetch(DB + '.json', { method: 'PATCH', body: JSON.stringify(body) }).then((r) => {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      Object.keys(body).forEach((p) => {
-        if (body[p] === null) delete sync.remote[p]; else sync.remote[p] = body[p];
-        if (!(p in sync.changes)) sync.pending.delete(p);
-      });
+    let ok = false;
+    try {
+      for (let attempt = 0; attempt < 5 && !ok; attempt++) {
+        const cur = await ghGet();
+        const flat = Object.assign({}, cur.flat);
+        Object.keys(body).forEach((p) => { if (body[p] === null) delete flat[p]; else flat[p] = body[p]; });
+        const bytes = new TextEncoder().encode(JSON.stringify(flat));
+        let bin = '';
+        bytes.forEach((b) => { bin += String.fromCharCode(b); });
+        const payload = { message: 'scores', content: btoa(bin), branch: SYNC_BRANCH };
+        if (cur.sha) payload.sha = cur.sha;
+        const r = await fetch(FILE_URL, { method: 'PUT', headers: ghHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(payload) });
+        if (r.status === 409 || r.status === 422) continue;
+        if (r.status === 401 || r.status === 403 || r.status === 404) {
+          const e = new Error('auth'); e.status = r.status; throw e;
+        }
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const j = await r.json();
+        sync.sha = j.content.sha;
+        sync.remote = flat;
+        Object.keys(body).forEach((p) => { if (!(p in sync.changes)) sync.pending.delete(p); });
+        ok = true;
+      }
+      if (!ok) throw new Error('conflit');
       setSyncStatus('live');
-    }).catch(() => {
+    } catch (e) {
       sync.changes = Object.assign(body, sync.changes);
+      if (e.status === 401) {                    // clé refusée : on repasse en lecture seule
+        try { localStorage.removeItem(TOKEN_KEY); } catch (x) { /* ignore */ }
+        sync.token = ''; sync.changes = {}; sync.pending.clear();
+        setSyncStatus('live');
+        render();
+        sync.writing = false;
+        return;
+      }
       setSyncStatus('off');
       clearTimeout(sync.timer);
-      sync.timer = setTimeout(flushSync, 3000);
-    });
+      sync.timer = setTimeout(flushSync, 5000);
+    }
+    sync.writing = false;
+    if (ok) applyRemote();                       // intègre aussi ce que les autres ont saisi entre-temps
+    if (Object.keys(sync.changes).length) { clearTimeout(sync.timer); sync.timer = setTimeout(flushSync, 800); }
   }
   function syncControls() {
     const setIf = (sel, v) => { const el = $(sel); if (el && document.activeElement !== el) el.value = v; };
@@ -744,12 +822,11 @@
     document.querySelectorAll('[data-team]').forEach((el) => { if (document.activeElement !== el) el.value = state.teams[Number(el.dataset.team)]; });
     $('#finBox').style.display = mode() === 'sf' ? '' : 'none';
   }
-  function onRemote(tree) {
-    sync.remote = flatten(tree || {});
+  // l'état distant (sync.remote, à plat) vient de changer : on l'applique à l'écran
+  function applyRemote() {
     if (!sync.ready) {
       sync.ready = true;
-      setSyncStatus('live');
-      if (!tree) { sync.remote = {}; queueSync(); return; }     // base vide : on y dépose l'état local
+      if (!Object.keys(sync.remote).length) { queueSync(); return; }   // rien en ligne : un éditeur y dépose l'état local
     }
     const local = flatten(state), keep = (p) => sync.pending.has(p);
     let changed = false;
@@ -758,39 +835,28 @@
       if (!keep(p) && sync.remote[p] !== local[p]) { setPathValue(next, p, sync.remote[p]); changed = true; }
     });
     Object.keys(local).forEach((p) => {
-      if (!(p in sync.remote) && !keep(p) && /^(scores|pen)\//.test(p)) { setPathValue(next, p, null); changed = true; }
+      if (!(p in sync.remote) && !keep(p) && (sync.token ? /^(scores|pen)\//.test(p) : true) && Object.keys(sync.remote).length) { setPathValue(next, p, null); changed = true; }
     });
-    if (!changed) return;
-    const old = { n: state.n, g: state.g };
-    state = normalize(next) || state;
-    if (old.n !== state.n || old.g !== state.g) renderTeams(); else syncControls();
-    render();
+    if (changed) {
+      const old = { n: state.n, g: state.g };
+      state = normalize(next) || state;
+      if (old.n !== state.n || old.g !== state.g) renderTeams(); else syncControls();
+      render();
+    }
+    queueSync();                                                       // renvoie nos changements restés en attente
   }
-  function connectSync() {
-    if (!sync.on || typeof EventSource === 'undefined') return;
+  function startSync() {
+    if (!sync.on) return;
     setSyncStatus('off');
-    const es = new EventSource(DB + '.json');
-    const handle = (kind) => (e) => {
-      let m;
-      try { m = JSON.parse(e.data); } catch (x) { return; }
-      if (kind === 'put') {
-        sync.tree = m.path === '/' ? m.data : setPathValue(sync.tree || {}, m.path, m.data);
-      } else if (m.data) {
-        sync.tree = sync.tree || {};
-        Object.keys(m.data).forEach((k) => setPathValue(sync.tree, (m.path === '/' ? '' : m.path) + '/' + k, m.data[k]));
-      }
-      onRemote(sync.tree);
-    };
-    es.addEventListener('put', handle('put'));
-    es.addEventListener('patch', handle('patch'));
-    es.onopen = () => setSyncStatus(sync.ready ? 'live' : 'off');
-    es.onerror = () => setSyncStatus('off');
+    pollSync();
+    setInterval(pollSync, 6000);
+    document.addEventListener('visibilitychange', pollSync);
   }
 
   setSyncStatus('off');
   renderTeams();
   render();
-  connectSync();
+  startSync();
 })();
 </script>
 </body>
