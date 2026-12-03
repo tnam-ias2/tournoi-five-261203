@@ -54,6 +54,7 @@
   .m .w .n { color: var(--lime); box-shadow: inset 0 -2px 0 rgba(109,255,41,.55); }
   .sc { display: flex; align-items: center; gap: 5px; color: var(--mut); }
   .sc input { width: 46px; text-align: center; padding: 5px 2px; }
+  .sc.win select { width: auto; min-width: 150px; padding: 5px 6px; font-size: .85rem; }
   .pen { font-size: .8rem; color: var(--mut); padding: 0 0 4px 72px; display: flex; gap: 8px; align-items: center; }
   .pen select { width: auto; padding: 2px 6px; font-size: .8rem; }
   .rest { font-size: .78rem; color: var(--mut); margin-top: 4px; }
@@ -274,10 +275,14 @@
     if (!out.ready) return out;
 
     if (out.mode === 'cross') {
-      const k = Math.min.apply(null, sizes());
-      out.cross = Array.from({ length: k }, (_, x) => ({ a: tabs[0].rows[x].i, b: tabs[1].rows[x].i }));
+      // 2 poules : demi-finales croisées (1er A – 2e B, 1er B – 2e A), puis finale entre les vainqueurs
+      const [A, B] = tabs.map((t) => t.rows);
+      out.sf = [[A[0].i, B[1].i], [B[0].i, A[1].i]];
+      // équipes éliminées en poule : classées par rang de poule, puis par comparaison entre poules
       out.left = [];
-      tabs.forEach((t) => t.rows.slice(k).forEach((r) => out.left.push(r)));
+      for (let r = 2; r < Math.max(A.length, B.length); r++) {
+        out.left = out.left.concat([A[r], B[r]].filter(Boolean).sort(cmpX));
+      }
       return out;
     }
 
@@ -299,8 +304,15 @@
     return out;
   }
 
+  // 2 poules : phase finale sans score, on indique seulement le vainqueur
+  const winnerOnly = (m) => m.ko && mode() === 'cross';
+
   function outcome(id, a, b) {
     if (a == null || b == null) return null;
+    if (mode() === 'cross') {
+      const w = state.pen[id];
+      return w === 'a' ? { w: a, l: b } : w === 'b' ? { w: b, l: a } : null;
+    }
     const sc = getScore(id);
     if (!sc) return null;
     if (sc.a > sc.b) return { w: a, l: b };
@@ -334,14 +346,13 @@
     let placeIds;
 
     if (q.mode === 'cross') {
-      const k = Math.min.apply(null, sizes());
-      const ids = ['F', 'P3', 'P5', 'P7', 'P9', 'P11'], metas = ['Finale', 'Petite finale', '5e place', '7e place', '9e place', '11e place'];
-      const ms = [];
-      for (let x = 0; x < k; x++) {
-        ms.push(mk(ids[x], metas[x], q.ready ? q.cross[x].a : null, q.ready ? q.cross[x].b : null, ordinal(x + 1) + ' poule A', ordinal(x + 1) + ' poule B'));
-      }
-      rounds.push({ label: 'Tour ' + (NR + 1) + ' · Finales', matches: ms });
-      placeIds = ids.slice(0, k);
+      const sf1 = mk('SF1', 'Demi-finale 1', at(q.sf, 0) && q.sf[0][0], at(q.sf, 0) && q.sf[0][1], '1er poule A', '2e poule B');
+      const sf2 = mk('SF2', 'Demi-finale 2', at(q.sf, 1) && q.sf[1][0], at(q.sf, 1) && q.sf[1][1], '1er poule B', '2e poule A');
+      const o1 = outcome('SF1', sf1.a, sf1.b), o2 = outcome('SF2', sf2.a, sf2.b);
+      const fin = mk('F', 'Finale', o1 ? o1.w : null, o2 ? o2.w : null, 'Vainqueur DF1', 'Vainqueur DF2');
+      rounds.push({ label: 'Tour ' + (NR + 1) + ' · Demi-finales', matches: [sf1, sf2] });
+      rounds.push({ label: 'Tour ' + (NR + 2) + ' · Finale', matches: [fin] });
+      placeIds = [];
     } else {
       const consIds = ['P7', 'P9', 'P11'], consMeta = ['7e place', '9e place', '11e place'];
       const mkCons = () => {
@@ -381,17 +392,27 @@
     const sc = state.scores[m.id] || { a: '', b: '' };
     const s = getScore(m.id);
     const oc = m.ko ? outcome(m.id, m.a, m.b) : null;
-    const winA = s && (m.ko ? (oc && oc.w === m.a) : s.a > s.b);
-    const winB = s && (m.ko ? (oc && oc.w === m.b) : s.b > s.a);
+    const wo = winnerOnly(m);
+    const winA = wo ? (oc && oc.w === m.a) : s && (m.ko ? (oc && oc.w === m.a) : s.a > s.b);
+    const winB = wo ? (oc && oc.w === m.b) : s && (m.ko ? (oc && oc.w === m.b) : s.b > s.a);
     const pend = (v) => (v == null ? ' pend' : '');
     const off = m.ko && (m.a == null || m.b == null) ? ' disabled' : '';
+    let mid;
+    if (wo) {
+      const p = state.pen[m.id] || '';
+      mid = '<div class="sc win"><select data-pen="' + m.id + '" aria-label="Vainqueur"' + off + '><option value="">Vainqueur ?</option>' +
+        (m.a != null ? '<option value="a"' + (p === 'a' ? ' selected' : '') + '>' + esc(a) + '</option>' : '') +
+        (m.b != null ? '<option value="b"' + (p === 'b' ? ' selected' : '') + '>' + esc(b) + '</option>' : '') + '</select></div>';
+    } else {
+      mid = '<div class="sc"><input type="number" min="0" inputmode="numeric" data-id="' + m.id + '" data-side="a" value="' + esc(sc.a == null ? '' : sc.a) + '"' + off + '>–' +
+        '<input type="number" min="0" inputmode="numeric" data-id="' + m.id + '" data-side="b" value="' + esc(sc.b == null ? '' : sc.b) + '"' + off + '></div>';
+    }
     let html = '<div class="m">' +
       '<div class="p">Terrain ' + pitch + '<br>' + esc(m.meta) + '</div>' +
       '<div class="a' + pend(m.ko ? m.a : 0) + (winA ? ' w' : '') + '"><span class="n">' + esc(a || m.pa) + '</span></div>' +
-      '<div class="sc"><input type="number" min="0" inputmode="numeric" data-id="' + m.id + '" data-side="a" value="' + esc(sc.a == null ? '' : sc.a) + '"' + off + '>–' +
-      '<input type="number" min="0" inputmode="numeric" data-id="' + m.id + '" data-side="b" value="' + esc(sc.b == null ? '' : sc.b) + '"' + off + '></div>' +
+      mid +
       '<div class="b' + pend(m.ko ? m.b : 0) + (winB ? ' w' : '') + '"><span class="n">' + esc(b || m.pb) + '</span></div></div>';
-    if (m.ko && s && s.a === s.b && m.a != null && m.b != null) {
+    if (!wo && m.ko && s && s.a === s.b && m.a != null && m.b != null) {
       const p = state.pen[m.id] || '';
       html += '<div class="pen">Égalité · vainqueur aux tirs au but :' +
         '<select data-pen="' + m.id + '"><option value="">—</option>' +
@@ -554,18 +575,27 @@
       places.push(o ? esc(name(o.w)) : pend);
       places.push(o ? esc(name(o.l)) : pend);
     });
-    const nLeft = state.n - places.length;
+    let firstPos = 4;
+    if (q.mode === 'cross') {
+      // 2 poules : vainqueur et finaliste de la finale ; les deux perdants de demi-finale sont 3es ex æquo
+      const f = plan.outcomes.F, s1 = plan.outcomes.SF1, s2 = plan.outcomes.SF2;
+      places.push(f ? esc(name(f.w)) : pend, f ? esc(name(f.l)) : pend);
+      places.push([s1, s2].map((o) => (o ? esc(name(o.l)) : pend)).join(' <span class="sub">/</span> '));
+      firstPos = 5;
+    }
+    const nLeft = state.n - places.length - (q.mode === 'cross' ? 1 : 0);
     for (let k = 0; k < nLeft; k++) places.push(q.ready && q.left[k] ? esc(name(q.left[k].i)) : pend);
 
     const medal = (cls, label, n, val) =>
       '<div class="pd ' + cls + '"><span class="medal">' + n + '</span><div class="lab">' + label + '</div><div class="nm">' + val + '</div></div>';
-    const podium = '<div class="podium">' + medal('silver', 'Argent', 2, places[1]) + medal('gold', 'Or', 1, places[0]) + medal('bronze', 'Bronze', 3, places[2]) + '</div>';
+    const podium = '<div class="podium">' + medal('silver', 'Argent', 2, places[1]) + medal('gold', 'Or', 1, places[0]) +
+      medal('bronze', q.mode === 'cross' ? 'Bronze (ex æquo)' : 'Bronze', 3, places[2]) + '</div>';
     $('#final').innerHTML = '<h2>Classement final</h2>' + podium + '<ol class="rank">' +
-      places.slice(3).map((v, k) => '<li><span class="pos">' + (k + 4) + '</span><span>' + v + '</span></li>').join('') + '</ol>';
+      places.slice(3).map((v, k) => '<li><span class="pos">' + (k + firstPos) + '</span><span>' + v + '</span></li>').join('') + '</ol>';
 
     $('#note').textContent = 'Départage : points, différence de buts, buts marqués' + (new Set(sizes()).size > 1 ? ' (comparés par match entre poules de tailles différentes)' : '') + '. ' +
       (q.mode === 'cross'
-        ? 'Finale : les 1ers de chaque poule ; petite finale : les 2es ; puis 5e place (3es)' + (Math.min.apply(null, sizes()) >= 4 ? ', 7e place (4es)' : '') + (Math.min.apply(null, sizes()) >= 5 ? ', 9e place (5es)' : '') + (Math.min.apply(null, sizes()) >= 6 ? ', 11e place (6es)' : '') + '.'
+        ? 'Phase finale sans score : demi-finales croisées (1er poule A – 2e poule B, 1er poule B – 2e poule A), puis finale entre les vainqueurs. Il suffit d\u2019indiquer le vainqueur de chaque match ; les deux perdants de demi-finale sont 3es ex æquo, les autres équipes sont classées par rang de poule.'
         : (state.fin === 'direct'
             ? 'Finale directe : les 3 premiers de poule + le meilleur 2e sont classés ; les 2 premiers jouent la finale, les 2 suivants la petite finale. Les deux autres 2es jouent la 5e place'
             : 'Demi-finales : les 3 premiers de poule + le meilleur 2e. Les deux autres 2es jouent la 5e place') +
@@ -667,6 +697,8 @@
     const t = e.target;
     if (t.tagName === 'SELECT' && t.dataset.pen) {
       state.pen[t.dataset.pen] = t.value;
+      // 2 poules : changer un vainqueur de demi-finale change les finalistes, donc le vainqueur de la finale est à ressaisir
+      if (mode() === 'cross' && /^SF/.test(t.dataset.pen)) delete state.pen.F;
       render();
       return;
     }
