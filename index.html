@@ -279,8 +279,9 @@
       const [A, B] = tabs.map((t) => t.rows);
       out.sf = [[A[0].i, B[1].i], [B[0].i, A[1].i]];
       // équipes éliminées en poule : classées par rang de poule, puis par comparaison entre poules
+      out.p5 = [A[2].i, B[2].i];            // 5e place : les 3es de chaque poule
       out.left = [];
-      for (let r = 2; r < Math.max(A.length, B.length); r++) {
+      for (let r = 3; r < Math.max(A.length, B.length); r++) {
         out.left = out.left.concat([A[r], B[r]].filter(Boolean).sort(cmpX));
       }
       return out;
@@ -350,7 +351,8 @@
       const sf2 = mk('SF2', 'Demi-finale 2', at(q.sf, 1) && q.sf[1][0], at(q.sf, 1) && q.sf[1][1], '1er poule B', '2e poule A');
       const o1 = outcome('SF1', sf1.a, sf1.b), o2 = outcome('SF2', sf2.a, sf2.b);
       const fin = mk('F', 'Finale', o1 ? o1.w : null, o2 ? o2.w : null, 'Vainqueur DF1', 'Vainqueur DF2');
-      rounds.push({ label: 'Tour ' + (NR + 1) + ' · Demi-finales', matches: [sf1, sf2] });
+      const p5 = mk('P5', '5e place', q.ready ? q.p5[0] : null, q.ready ? q.p5[1] : null, '3e poule A', '3e poule B');
+      rounds.push({ label: 'Tour ' + (NR + 1) + ' · Demi-finales', matches: [sf1, sf2, p5] });
       rounds.push({ label: 'Tour ' + (NR + 2) + ' · Finale', matches: [fin] });
       placeIds = [];
     } else {
@@ -581,6 +583,8 @@
       const f = plan.outcomes.F, s1 = plan.outcomes.SF1, s2 = plan.outcomes.SF2;
       places.push(f ? esc(name(f.w)) : pend, f ? esc(name(f.l)) : pend);
       places.push([s1, s2].map((o) => (o ? esc(name(o.l)) : pend)).join(' <span class="sub">/</span> '));
+      const p5 = plan.outcomes.P5;
+      places.push(p5 ? esc(name(p5.w)) : pend, p5 ? esc(name(p5.l)) : pend);
       firstPos = 5;
     }
     const nLeft = state.n - places.length - (q.mode === 'cross' ? 1 : 0);
@@ -595,7 +599,7 @@
 
     $('#note').textContent = 'Départage : points, différence de buts, buts marqués' + (new Set(sizes()).size > 1 ? ' (comparés par match entre poules de tailles différentes)' : '') + '. ' +
       (q.mode === 'cross'
-        ? 'Phase finale sans score : demi-finales croisées (1er poule A – 2e poule B, 1er poule B – 2e poule A), puis finale entre les vainqueurs. Il suffit d\u2019indiquer le vainqueur de chaque match ; les deux perdants de demi-finale sont 3es ex æquo, les autres équipes sont classées par rang de poule.'
+        ? 'Phase finale sans score : demi-finales croisées (1er poule A – 2e poule B, 1er poule B – 2e poule A), puis finale entre les vainqueurs ; match pour la 5e place entre les 3es de chaque poule. Il suffit d\u2019indiquer le vainqueur de chaque match ; les deux perdants de demi-finale sont 3es ex æquo, les autres équipes sont classées par rang de poule.'
         : (state.fin === 'direct'
             ? 'Finale directe : les 3 premiers de poule + le meilleur 2e sont classés ; les 2 premiers jouent la finale, les 2 suivants la petite finale. Les deux autres 2es jouent la 5e place'
             : 'Demi-finales : les 3 premiers de poule + le meilleur 2e. Les deux autres 2es jouent la 5e place') +
